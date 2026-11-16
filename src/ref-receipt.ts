@@ -60,6 +60,12 @@ export type PortableReceipt = {
   publicKey: string; // raw Ed25519 public key, base64
 };
 
+export type SignedPayload<T> = {
+  receipt: T;
+  signature: string;
+  publicKey: string;
+};
+
 function loadSigner(): { key: KeyObject; keyId: string } {
   // Private key from env (WITNESS_SIGNING_PEM) or ephemeral for a session.
   // In production this is a Worker secret / KMS handle the actor cannot read.
@@ -101,6 +107,37 @@ export function signVerdict(
   return { schema: SCHEMA, receipt, signature, publicKey: rawPub(key) };
 }
 
+export function signPayload<T>(receipt: T): SignedPayload<T> {
+  const { key } = signer();
+  return {
+    receipt,
+    signature: sign(null, Buffer.from(canonical(receipt)), key).toString('base64'),
+    publicKey: rawPub(key),
+  };
+}
+
+export function verifyPayload<T>(
+  payload: SignedPayload<T>,
+  trustedKeys?: readonly string[],
+): boolean {
+  try {
+    if (trustedKeys && !trustedKeys.includes(payload.publicKey)) return false;
+    const der = Buffer.concat([
+      Buffer.from('302a300506032b6570032100', 'hex'),
+      Buffer.from(payload.publicKey, 'base64'),
+    ]);
+    const key = createPublicKey({ key: der, format: 'der', type: 'spki' });
+    return edVerify(
+      null,
+      Buffer.from(canonical(payload.receipt)),
+      key,
+      Buffer.from(payload.signature, 'base64'),
+    );
+  } catch {
+    return false;
+  }
+}
+
 // RB-2: reject a receipt whose signed schema doesn't match the envelope schema.
 function schemaConsistent(pr: PortableReceipt): boolean {
   return pr.receipt.schema === SCHEMA && pr.schema === SCHEMA;
@@ -117,18 +154,7 @@ function schemaConsistent(pr: PortableReceipt): boolean {
 export function verifyReceipt(pr: PortableReceipt, trustedKeys?: readonly string[]): boolean {
   try {
     if (!schemaConsistent(pr)) return false;
-    if (trustedKeys && !trustedKeys.includes(pr.publicKey)) return false;
-    const der = Buffer.concat([
-      Buffer.from('302a300506032b6570032100', 'hex'),
-      Buffer.from(pr.publicKey, 'base64'),
-    ]);
-    const key = createPublicKey({ key: der, format: 'der', type: 'spki' });
-    return edVerify(
-      null,
-      Buffer.from(canonical(pr.receipt)),
-      key,
-      Buffer.from(pr.signature, 'base64'),
-    );
+    return verifyPayload(pr, trustedKeys);
   } catch {
     return false;
   }
